@@ -348,42 +348,45 @@ static void generate_web_wrapped(const wrapped_report_data_t& data) {
 	html << "<link href='https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Oswald:wght@400;700&family=Space+Mono:wght@400;700&family=Inter:wght@200;400;900&display=swap' rel='stylesheet'>\n";
 	html << "<style>\n";
 	html << "* { margin: 0; padding: 0; box-sizing: border-box; }\n";
-	html << "body { font-family: 'Inter', sans-serif; background: #000; color: #fff; overflow-x: hidden; }\n";
+	html << "body { font-family: 'Inter', sans-serif; background: #000; color: #fff; overflow-wrap: anywhere; }\n";
 	html << ".container { max-width: 1400px; margin: 0 auto; padding: 40px 30px; }\n";
 	html << ".header { margin-bottom: 50px; }\n";
 	html << ".header h1 { font-family: 'Bebas Neue', sans-serif; font-size: clamp(3rem, 10vw, 8rem); font-weight: 400; letter-spacing: 0.05em; line-height: 0.9; margin-bottom: 10px; }\n";
-	html << ".header .year { font-family: 'Space Mono', monospace; font-size: clamp(1rem, 3vw, 1.5rem); opacity: 0.4; border-left: 3px solid #fff; padding-left: 20px; }\n";
+	html << ".header .year { font-family: 'Space Mono', monospace; font-size: clamp(1rem, 3vw, 1.5rem); opacity: 0.65; border-left: 3px solid #fff; padding-left: 20px; }\n";
 	html << ".section { margin-bottom: 60px; position: relative; }\n";
 	html << ".section-title { font-family: 'Oswald', sans-serif; font-size: clamp(1.5rem, 4vw, 3rem); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 30px; position: relative; display: inline-block; }\n";
 	html << ".section-title::after { content: ''; position: absolute; bottom: -8px; left: 0; width: 60px; height: 4px; background: #fff; }\n";
-	html << ".stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 2px; background: #fff; border: 2px solid #fff; }\n";
-	html << ".stat-box { background: #000; padding: 40px 30px; text-align: center; border: none; transition: all 0.3s ease; }\n";
+	html << ".stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 2px; background: #fff; border: 2px solid #fff; }\n";
+	html << ".stat-box { background: #000; padding: 32px 12px; container-type: inline-size; text-align: center; border: none; transition: all 0.3s ease; }\n";
 	html << ".stat-box:hover { background: #fff; color: #000; }\n";
-	html << ".stat-number { font-family: 'Bebas Neue', sans-serif; font-size: clamp(3rem, 8vw, 6rem); font-weight: 400; line-height: 1; margin-bottom: 12px; letter-spacing: 0.05em; }\n";
-	html << ".stat-label { font-family: 'Space Mono', monospace; font-size: 0.9rem; text-transform: uppercase; letter-spacing: 2px; opacity: 0.5; }\n";
+	html << ".stat-number { font-family: 'Bebas Neue', sans-serif; font-size: clamp(2rem, 6vw, 5rem); font-size: clamp(1.25rem, 15cqi, 6rem); font-weight: 400; line-height: 1; margin-bottom: 12px; letter-spacing: 0.05em; }\n";
+	html << ".stat-label { font-family: 'Space Mono', monospace; font-size: 0.9rem; text-transform: uppercase; letter-spacing: 2px; opacity: 0.65; }\n";
 	html << ".top-list { border: 2px solid #fff; padding: 30px; }\n";
 	html << ".highlight-item { padding: 35px 0; border-bottom: 2px solid #fff; margin-bottom: 25px; }\n";
-	html << ".highlight-label { font-family: 'Space Mono', monospace; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 2px; opacity: 0.4; margin-bottom: 15px; }\n";
+	html << ".highlight-label { font-family: 'Space Mono', monospace; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 2px; opacity: 0.65; margin-bottom: 15px; }\n";
 	html << ".highlight-name { font-family: 'Bebas Neue', sans-serif; font-size: clamp(2.5rem, 6vw, 5rem); font-weight: 400; line-height: 1; margin-bottom: 12px; letter-spacing: 0.05em; }\n";
-	html << ".highlight-stats { font-family: 'Space Mono', monospace; font-size: 1.1rem; opacity: 0.5; }\n";
-	html << ".list-item { display: grid; grid-template-columns: 60px 1fr auto; gap: 20px; align-items: center; padding: 18px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.1); transition: all 0.2s ease; }\n";
+	html << ".highlight-stats { font-family: 'Space Mono', monospace; font-size: 1.1rem; opacity: 0.65; }\n";
+	html << ".list-item { display: grid; grid-template-columns: 60px minmax(0, 1fr) minmax(0, max-content); gap: 20px; align-items: center; padding: 18px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.1); transition: all 0.2s ease; }\n";
 	html << ".list-item:last-child { border-bottom: none; }\n";
 	html << ".list-item:hover { background: rgba(255, 255, 255, 0.02); padding-left: 15px; margin-left: -15px; padding-right: 15px; margin-right: -15px; }\n";
-	html << ".item-rank { font-family: 'Oswald', sans-serif; font-size: 2rem; font-weight: 700; opacity: 0.2; }\n";
+	html << ".item-rank { font-family: 'Oswald', sans-serif; font-size: 2rem; font-weight: 700; opacity: 0.55; }\n";
 	html << ".item-info h3 { font-family: 'Oswald', sans-serif; font-size: 1.4rem; font-weight: 600; margin-bottom: 5px; }\n";
-	html << ".item-info p { font-family: 'Space Mono', monospace; font-size: 0.85rem; opacity: 0.5; }\n";
+	html << ".item-info p { font-family: 'Space Mono', monospace; font-size: 0.85rem; opacity: 0.65; }\n";
 	html << ".item-count { font-family: 'Oswald', sans-serif; font-size: 1.6rem; font-weight: 700; text-align: right; }\n";
-	html << ".item-count span { display: block; font-family: 'Space Mono', monospace; font-size: 0.65rem; font-weight: 400; opacity: 0.4; margin-top: 3px; }\n";
+	html << ".item-count span { display: block; font-family: 'Space Mono', monospace; font-size: 0.65rem; font-weight: 400; opacity: 0.65; margin-top: 3px; }\n";
 	html << ".footer { text-align: center; padding: 40px 0 25px; margin-top: 60px; }\n";
 	html << ".footer-logo { margin-bottom: 15px; }\n";
 	html << ".footer-logo img { opacity: 0.6; transition: opacity 0.3s ease; }\n";
 	html << ".footer-logo img:hover { opacity: 1; }\n";
-	html << ".footer p { font-family: 'Space Mono', monospace; font-size: 0.85rem; opacity: 0.4; }\n";
-	html << "@media (max-width: 768px) { .list-item { grid-template-columns: 40px 1fr auto; gap: 15px; } .item-rank { font-size: 1.5rem; } .item-info h3 { font-size: 1.1rem; } .item-count { font-size: 1.3rem; } }\n";
+	html << ".footer p { font-family: 'Space Mono', monospace; font-size: 0.85rem; opacity: 0.65; }\n";
+	html << "@media (max-width: 768px) { .list-item { grid-template-columns: 40px minmax(0, 1fr) minmax(0, max-content); gap: 15px; } .item-rank { font-size: 1.5rem; } .item-info h3 { font-size: 1.1rem; } .item-count { font-size: 1.3rem; } }\n";
+	html << ".highlight-item:only-child { border: 0; margin: 0; padding: 0; }\n";
+	html << "@media (max-width: 540px) { .container { padding: 24px 14px; } .header h1 { font-size: 13vw; } .top-list { padding: 16px; } .list-item { grid-template-columns: 32px minmax(0, 1fr); gap: 6px 10px; } .item-count { grid-column: 2; text-align: left; font-size: 1rem; } .item-count span { display: inline; } .section { margin-bottom: 36px; } }\n";
+	html << "@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }\n";
 	html << "</style>\n</head>\n<body>\n";
 	
 	html << "<div class='container'>\n";
-	html << "<header class='header'>\n<h1>foobar2000<br>wrapped</h1>\n<p class='year'>" << data.period << " playback stats</p>\n</header>\n";
+	html << "<header class='header'>\n<h1>foobar2000<br>wrapped</h1>\n<p class='year'>" << escape_html(data.period) << " playback stats</p>\n</header>\n";
 
 	html << "<section class='section'>\n<div class='stats-grid'>\n";
 	html << "<div class='stat-box'><div class='stat-number'>" << data.global_plays << "</div><div class='stat-label'>Plays</div></div>\n";
@@ -391,58 +394,62 @@ static void generate_web_wrapped(const wrapped_report_data_t& data) {
 	html << "<div class='stat-box'><div class='stat-number'>" << data.top_artists.size() << "</div><div class='stat-label'>Artists</div></div>\n";
 	html << "</div>\n</section>\n";
 
-	html << "<section class='section'>\n<h2 class='section-title'>Top Artists</h2>\n<div class='top-list'>\n";
-	if (data.top_artists.size() > 0) {
-		pfc::string8 name = data.top_artists[0].name;
-		if (name.is_empty()) name = "Unknown Artist";
-		html << "<div class='highlight-item'>\n<div class='highlight-label'>01 &middot; Most Played</div>\n";
-		html << "<div class='highlight-name'>" << escape_html(name) << "</div>\n";
-		html << "<div class='highlight-stats'>" << data.top_artists[0].plays << " plays</div>\n</div>\n";
-	}
-	for (size_t i = 1; i < (std::min)(data.top_artists.size(), (size_t)10); ++i) {
-		pfc::string8 name = data.top_artists[i].name;
-		if (name.is_empty()) name = "Unknown Artist";
-		html << "<div class='list-item'>\n<div class='item-rank'>";
-		if (i < 9) html << "0";
-		html << i + 1 << "</div>\n<div class='item-info'><h3>" << escape_html(name) << "</h3></div>\n";
-		html << "<div class='item-count'>" << data.top_artists[i].plays << "\n<span>PLAYS</span></div>\n</div>\n";
-	}
-	html << "</div>\n</section>\n";
+	if (!data.global_plays) {
+		html << "<p class='highlight-stats'>No plays recorded for this period.</p>\n";
+	} else {
+		html << "<section class='section'>\n<h2 class='section-title'>Top Artists</h2>\n<div class='top-list'>\n";
+		if (data.top_artists.size() > 0) {
+			pfc::string8 name = data.top_artists[0].name;
+			if (name.is_empty()) name = "Unknown Artist";
+			html << "<div class='highlight-item'>\n<div class='highlight-label'>01 &middot; Most Played</div>\n";
+			html << "<div class='highlight-name'>" << escape_html(name) << "</div>\n";
+			html << "<div class='highlight-stats'>" << data.top_artists[0].plays << (data.top_artists[0].plays == 1 ? " play" : " plays") << "</div>\n</div>\n";
+		}
+		for (size_t i = 1; i < (std::min)(data.top_artists.size(), (size_t)10); ++i) {
+			pfc::string8 name = data.top_artists[i].name;
+			if (name.is_empty()) name = "Unknown Artist";
+			html << "<div class='list-item'>\n<div class='item-rank'>";
+			if (i < 9) html << "0";
+			html << i + 1 << "</div>\n<div class='item-info'><h3>" << escape_html(name) << "</h3></div>\n";
+			html << "<div class='item-count'>" << data.top_artists[i].plays << "\n<span>" << (data.top_artists[i].plays == 1 ? "PLAY" : "PLAYS") << "</span></div>\n</div>\n";
+		}
+		html << "</div>\n</section>\n";
 
-	html << "<section class='section'>\n<h2 class='section-title'>Top Albums</h2>\n<div class='top-list'>\n";
-	if (data.top_albums.size() > 0) {
-		pfc::string8 name = data.top_albums[0].name;
-		if (name.is_empty()) name = "Unknown Album";
-		html << "<div class='highlight-item'>\n<div class='highlight-label'>01 &middot; Most Played</div>\n";
-		html << "<div class='highlight-name'>" << escape_html(name) << "</div>\n";
-		html << "<div class='highlight-stats'>" << data.top_albums[0].plays << " plays</div>\n</div>\n";
-	}
-	for (size_t i = 1; i < (std::min)(data.top_albums.size(), (size_t)10); ++i) {
-		pfc::string8 name = data.top_albums[i].name;
-		if (name.is_empty()) name = "Unknown Album";
-		html << "<div class='list-item'>\n<div class='item-rank'>";
-		if (i < 9) html << "0";
-		html << i + 1 << "</div>\n<div class='item-info'><h3>" << escape_html(name) << "</h3></div>\n";
-		html << "<div class='item-count'>" << data.top_albums[i].plays << "\n<span>PLAYS</span></div>\n</div>\n";
-	}
-	html << "</div>\n</section>\n";
+		html << "<section class='section'>\n<h2 class='section-title'>Top Albums</h2>\n<div class='top-list'>\n";
+		if (data.top_albums.size() > 0) {
+			pfc::string8 name = data.top_albums[0].name;
+			if (name.is_empty()) name = "Unknown Album";
+			html << "<div class='highlight-item'>\n<div class='highlight-label'>01 &middot; Most Played</div>\n";
+			html << "<div class='highlight-name'>" << escape_html(name) << "</div>\n";
+			html << "<div class='highlight-stats'>" << data.top_albums[0].plays << (data.top_albums[0].plays == 1 ? " play" : " plays") << "</div>\n</div>\n";
+		}
+		for (size_t i = 1; i < (std::min)(data.top_albums.size(), (size_t)10); ++i) {
+			pfc::string8 name = data.top_albums[i].name;
+			if (name.is_empty()) name = "Unknown Album";
+			html << "<div class='list-item'>\n<div class='item-rank'>";
+			if (i < 9) html << "0";
+			html << i + 1 << "</div>\n<div class='item-info'><h3>" << escape_html(name) << "</h3></div>\n";
+			html << "<div class='item-count'>" << data.top_albums[i].plays << "\n<span>" << (data.top_albums[i].plays == 1 ? "PLAY" : "PLAYS") << "</span></div>\n</div>\n";
+		}
+		html << "</div>\n</section>\n";
 
-	html << "<section class='section'>\n<h2 class='section-title'>Top Tracks</h2>\n<div class='top-list'>\n";
-	if (data.top_tracks.size() > 0) {
-		auto const& rec = data.top_tracks[0];
-		html << "<div class='highlight-item'>\n<div class='highlight-label'>01 &middot; Most Played</div>\n";
-		html << "<div class='highlight-name'>" << escape_html(rec.title) << "</div>\n";
-		html << "<div class='highlight-stats'>" << escape_html(rec.artist) << " &middot; " << escape_html(rec.album) << " &middot; " << rec.play_count << " plays</div>\n</div>\n";
+		html << "<section class='section'>\n<h2 class='section-title'>Top Tracks</h2>\n<div class='top-list'>\n";
+		if (data.top_tracks.size() > 0) {
+			auto const& rec = data.top_tracks[0];
+			html << "<div class='highlight-item'>\n<div class='highlight-label'>01 &middot; Most Played</div>\n";
+			html << "<div class='highlight-name'>" << escape_html(rec.title) << "</div>\n";
+			html << "<div class='highlight-stats'>" << escape_html(rec.artist) << " &middot; " << escape_html(rec.album) << " &middot; " << rec.play_count << (rec.play_count == 1 ? " play" : " plays") << "</div>\n</div>\n";
+		}
+		for (size_t i = 1; i < (std::min)(data.top_tracks.size(), (size_t)10); ++i) {
+			auto const& rec = data.top_tracks[i];
+			html << "<div class='list-item'>\n<div class='item-rank'>";
+			if (i < 9) html << "0";
+			html << i + 1 << "</div>\n<div class='item-info'>\n<h3>" << escape_html(rec.title) << "</h3>\n";
+			html << "<p>" << escape_html(rec.artist) << " &middot; " << escape_html(rec.album) << "</p>\n</div>\n";
+			html << "<div class='item-count'>" << rec.play_count << "\n<span>" << (rec.play_count == 1 ? "PLAY" : "PLAYS") << "</span></div>\n</div>\n";
+		}
+		html << "</div>\n</section>\n";
 	}
-	for (size_t i = 1; i < (std::min)(data.top_tracks.size(), (size_t)10); ++i) {
-		auto const& rec = data.top_tracks[i];
-		html << "<div class='list-item'>\n<div class='item-rank'>";
-		if (i < 9) html << "0";
-		html << i + 1 << "</div>\n<div class='item-info'>\n<h3>" << escape_html(rec.title) << "</h3>\n";
-		html << "<p>" << escape_html(rec.artist) << " &middot; " << escape_html(rec.album) << "</p>\n</div>\n";
-		html << "<div class='item-count'>" << rec.play_count << "\n<span>PLAYS</span></div>\n</div>\n";
-	}
-	html << "</div>\n</section>\n";
 
 	html << "<footer class='footer'>\n";
 	html << "<div class='footer-logo'><a href='https://www.foobar2000.org/' title='foobar2000 homepage'>";
