@@ -451,7 +451,7 @@ static void show_rankings(HWND wnd, const wrapped_report_data_t& data) {
 	pfc::string_formatter summary;
 	if (!data.global_plays) summary << "No plays for this period";
 	else summary << data.global_plays << (data.global_plays == 1 ? " play" : " plays")
-		<< "    \xC2\xB7    " << format_duration(data.global_time) << " listened";
+		<< "  \xC2\xB7  " << format_duration(data.global_time);
 	SetDlgItemTextW(wnd, IDC_SUMMARY, pfc::stringcvt::string_wide_from_utf8(summary));
 
 	const auto category = SendDlgItemMessageW(wnd, IDC_CATEGORY, CB_GETCURSEL, 0, 0);
@@ -462,9 +462,9 @@ static void show_rankings(HWND wnd, const wrapped_report_data_t& data) {
 
 	RECT bounds{};
 	GetClientRect(list, &bounds);
-	RECT sizes{20, 0, 38, 0};
+	RECT sizes{16, 0, 30, 0};
 	MapDialogRect(wnd, &sizes);
-	const int available = bounds.right - sizes.left - sizes.right - 2;
+	const int available = bounds.right - sizes.left - sizes.right;
 	auto column = [&](int index, const wchar_t* title, int width, int align = LVCFMT_LEFT) {
 		LVCOLUMNW col{};
 		col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
@@ -502,6 +502,28 @@ static void show_rankings(HWND wnd, const wrapped_report_data_t& data) {
 			cell(2, std::to_wstring(entries[i].plays).c_str());
 		}
 	}
+	// Use the native row metrics at the current DPI, including the header.
+	RECT first{};
+	GetClientRect(list, &bounds);
+	if (ListView_GetItemRect(list, 0, &first, LVIR_BOUNDS)) {
+		const int rows = ListView_GetItemCount(list);
+		const int delta = first.top + rows * (first.bottom - first.top) - bounds.bottom;
+		if (delta) {
+			const UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+			RECT rect{};
+			for (HWND control : {wnd, list}) {
+				GetWindowRect(control, &rect);
+				SetWindowPos(control, nullptr, 0, 0, rect.right - rect.left,
+					rect.bottom - rect.top + delta, flags | SWP_NOMOVE);
+			}
+			for (int id : {IDC_VIEW_WEB, IDC_COPY_CLIPBOARD, IDOK}) {
+				HWND button = GetDlgItem(wnd, id);
+				GetWindowRect(button, &rect);
+				MapWindowPoints(nullptr, wnd, reinterpret_cast<POINT*>(&rect), 2);
+				SetWindowPos(button, nullptr, rect.left, rect.top + delta, 0, 0, flags | SWP_NOSIZE);
+			}
+		}
+	}
 	SendMessageW(list, WM_SETREDRAW, TRUE, 0);
 	RedrawWindow(list, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
 }
@@ -521,12 +543,37 @@ static INT_PTR CALLBACK WrappedDlgProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 			for (auto label : {L"Top 10 artists", L"Top 10 albums", L"Top 10 tracks"})
 				SendDlgItemMessageW(wnd, IDC_CATEGORY, CB_ADDSTRING, 0, (LPARAM)label);
 			SendDlgItemMessageW(wnd, IDC_CATEGORY, CB_SETCURSEL, 0, 0);
+			HWND list = GetDlgItem(wnd, IDC_RANKINGS);
+			SetWindowLongPtrW(list, GWL_EXSTYLE, GetWindowLongPtrW(list, GWL_EXSTYLE) & ~WS_EX_CLIENTEDGE);
+			SetWindowPos(list, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
 			const DWORD styles = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP;
-			ListView_SetExtendedListViewStyleEx(GetDlgItem(wnd, IDC_RANKINGS), styles, styles);
+			ListView_SetExtendedListViewStyleEx(list, styles, styles);
 			show_rankings(wnd, *ctx->data);
 		}
 		return TRUE;
 		
+	case WM_NOTIFY:
+		{
+			auto hdr = reinterpret_cast<NMHDR*>(lp);
+			if (hdr->idFrom != IDC_RANKINGS || hdr->code != NM_CUSTOMDRAW) break;
+			auto draw = reinterpret_cast<NMLVCUSTOMDRAW*>(lp);
+			if (draw->nmcd.dwDrawStage == CDDS_PREPAINT) {
+				SetWindowLongPtrW(wnd, DWLP_MSGRESULT, CDRF_NOTIFYITEMDRAW);
+				return TRUE;
+			}
+			if (draw->nmcd.dwDrawStage == CDDS_ITEMPREPAINT &&
+				!(draw->nmcd.uItemState & (CDIS_SELECTED | CDIS_HOT))) {
+				auto ctx = reinterpret_cast<DlgContext*>(GetProp(wnd, L"DLG_CONTEXT"));
+				if (ctx && ctx->hooks) {
+					const BYTE shade = (draw->nmcd.dwItemSpec & 1) ? 30 : 35;
+					draw->clrTextBk = RGB(shade, shade, shade);
+				}
+				SetWindowLongPtrW(wnd, DWLP_MSGRESULT, CDRF_DODEFAULT);
+				return TRUE;
+			}
+		}
+		break;
+
 	case WM_COMMAND:
 		switch (LOWORD(wp)) {
 		case IDC_CATEGORY:
