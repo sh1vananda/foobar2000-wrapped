@@ -45,6 +45,7 @@ CLAUDE.md
 build_log*.txt
 *.bat.log
 foobar2000/foo_sample/build_log*.txt
+*.zip
 
 # Compilers and Toolchains
 
@@ -56,3 +57,4 @@ Thumbs.db
 *.bak
 *.tmp
 *~
+pfc/Release FB2K/pfc.lib.recipe
