@@ -658,7 +658,7 @@ static void show_rankings(HWND wnd, const wrapped_report_data_t& data) {
 				SetWindowPos(control, nullptr, 0, 0, rect.right - rect.left,
 					rect.bottom - rect.top + delta, flags | SWP_NOMOVE);
 			}
-			for (int id : {IDC_VIEW_WEB, IDC_COPY_CLIPBOARD, IDC_HISTORY, IDOK}) {
+			for (int id : {IDC_VIEW_WEB, IDC_COPY_CLIPBOARD, IDC_HISTORY}) {
 				HWND button = GetDlgItem(wnd, id);
 				GetWindowRect(button, &rect);
 				MapWindowPoints(nullptr, wnd, reinterpret_cast<POINT*>(&rect), 2);
