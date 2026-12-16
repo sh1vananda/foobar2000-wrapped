@@ -2,6 +2,8 @@
 #include <commctrl.h>
 #include <string>
 #include <map>
+#include <mutex>
+#include "backup.h"
 #include <chrono>
 #include <cmath>
 #include "listening.h"
@@ -24,7 +26,9 @@ static const GUID guid_wrapped_mainmenu = { 0xcd3a4b5c, 0x2e6d, 0x4f8e, { 0xa1, 
 static const GUID history_id = {0x88ba9df2,0xd615,0x4eaa,{0x85,0x78,0x96,0x43,0x38,0x12,0x37,0xe1}};
 static bool legacy_ready = false, history_ready = false;
 static const char strWrappedPinTo[] = "%artist% - %title%";
-static const t_filetimestamp retentionPeriod = system_time_periods::week * 52;
+// The SDK takes a duration for unmatched items. Keep timestamp addition in range.
+static constexpr t_filetimestamp retentionPeriod = 10000ULL * 366 * 86400 * 10000000;
+static std::mutex history_write;
 
 // ============================================================================
 // DATA STRUCTURES
@@ -90,17 +94,26 @@ static uint32_t local_year() {
 
 using history_t = std::map<uint32_t, wrapped_record_t>;
 
-// Year zero is reserved for undated v1 totals. The old index stays read-only.
-static history_t read_history(metadb_index_hash hash, bool legacy) {
-	mem_block_container_impl temp;
-	theAPI()->get_user_data(legacy ? guid_wrapped_index : history_id, hash, temp);
+// Year zero holds undated totals. Only restore can repopulate missing legacy records.
+static history_t decode_history(const void* bytes, size_t size, bool legacy) {
 	history_t result;
-	if (!temp.get_size()) return result;
-	stream_reader_formatter_simple<false> reader(temp.get_ptr(), temp.get_size());
+	stream_reader_formatter_simple_ref<false> reader(bytes, size);
+	auto field = [&](pfc::string8& value) {
+		uint32_t length;
+		reader >> length;
+		if (length > reader.get_remaining() || length > 1024 * 1024) throw exception_io_data();
+		if (!length) return;
+		std::string text(length, 0);
+		reader.read_raw(text.data(), length);
+		if (text.find(char(0)) != std::string::npos ||
+			!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(length), nullptr, 0))
+			throw exception_io_data();
+		value = text.c_str();
+	};
 	uint32_t version = 1, count = 1;
 	if (!legacy) {
 		reader >> version >> count;
-		if (version != 1 || !count || count > 9999) throw exception_io_data();
+		if ((version != 1 && version != 2) || !count || count > 9999) throw exception_io_data();
 	}
 	for (uint32_t i = 0; i < count; ++i) {
 		uint32_t year = 0;
@@ -109,8 +122,12 @@ static history_t read_history(metadb_index_hash hash, bool legacy) {
 			if (!year || year > 9999 || result.count(year)) throw exception_io_data();
 		}
 		auto& rec = result[year];
-		reader >> rec.play_count >> rec.total_time >> rec.last_played >> rec.artist >> rec.title;
-		if (!legacy || reader.get_remaining()) reader >> rec.album;
+		reader >> rec.play_count >> rec.total_time >> rec.last_played;
+		field(rec.artist);
+		field(rec.title);
+		if (!legacy || reader.get_remaining()) field(rec.album);
+		if (version == 2) field(rec.album_artist);
+		if (rec.total_time > 1e12) throw exception_io_data();
 		if (!std::isfinite(rec.total_time) || rec.total_time < 0) {
 			if (!legacy) throw exception_io_data();
 			rec.total_time = 0;
@@ -121,12 +138,19 @@ static history_t read_history(metadb_index_hash hash, bool legacy) {
 	return result;
 }
 
+static history_t read_history(metadb_index_hash hash, bool legacy) {
+	mem_block_container_impl temp;
+	theAPI()->get_user_data(legacy ? guid_wrapped_index : history_id, hash, temp);
+	if (!temp.get_size()) return {};
+	return decode_history(temp.get_ptr(), temp.get_size(), legacy);
+}
+
 static void write_history(metadb_index_hash hash, const history_t& history) {
 	stream_writer_formatter_simple<false> writer;
-	writer << uint32_t(1) << uint32_t(history.size());
+	writer << uint32_t(2) << uint32_t(history.size());
 	for (const auto& [year, rec] : history) {
 		writer << year << rec.play_count << rec.total_time << rec.last_played
-			<< rec.artist << rec.title << rec.album;
+			<< rec.artist << rec.title << rec.album << rec.album_artist;
 	}
 	theAPI()->set_user_data(history_id, hash, writer.m_buffer.get_ptr(), writer.m_buffer.get_size());
 }
@@ -180,6 +204,7 @@ struct session {
 		if (counted && (delta <= 0 || (periodic && delta < 30))) return;
 		try {
 			if (!counted && !get_client()->hashHandle(item, hash)) return;
+			std::lock_guard<std::mutex> lock(history_write);
 			auto history = read_history(hash, false);
 			auto& rec = history[year];
 			if (!counted) {
@@ -191,6 +216,8 @@ struct session {
 				field("$if2(%artist%,Unknown Artist)", rec.artist);
 				field("$if2(%title%,Unknown Title)", rec.title);
 				field("$if2(%album%,Unknown Album)", rec.album);
+				field("$if2(%album artist%,Unknown Artist)", rec.album_artist);
+				if (rec.play_count == UINT32_MAX) throw exception_io_data();
 				++rec.play_count;
 				rec.last_played = filetimestamp_from_system_timer();
 			}
@@ -245,7 +272,9 @@ class wrapped_stats_collector : public playback_statistics_collector {
 public:
 	void on_item_played(metadb_handle_ptr item) override {
 		// Short tracks may qualify at EOF after the stop notification.
-		auto& play = active.item == item ? active : previous;
+		const bool repeat = !active.qualified && active.item == item && previous.item == item && !previous.qualified &&
+			late_repeat(previous.timer.elapsed, active.timer.pending(clock_seconds()) + active.timer.saved, item->get_length());
+		auto& play = active.item == item && !repeat ? active : previous;
 		if (play.item != item || play.qualified) return;
 		play.qualified = true;
 		play.flush();
@@ -259,7 +288,7 @@ static service_factory_single_t<wrapped_stats_collector> g_wrapped_stats_collect
 
 static pfc::string8 format_duration(double seconds) {
 	pfc::string_formatter out;
-	int h = (int)(seconds / 3600);
+	uint64_t h = static_cast<uint64_t>(seconds / 3600);
 	int m = (int)((seconds - h * 3600) / 60);
 	int s = (int)(seconds - h * 3600 - m * 60);
 	if (h > 0) out << h << "h ";
@@ -437,6 +466,119 @@ static void generate_web_wrapped(const wrapped_report_data_t& data) {
 	}
 }
 
+// Write beside the destination so a failed save leaves any prior backup intact.
+static std::mutex backup_operation;
+
+static void save_backup(const std::wstring& path) {
+	wrapped_backup::archive archive;
+	for (bool legacy : {true, false}) {
+		const auto& id = legacy ? guid_wrapped_index : history_id;
+		pfc::list_t<metadb_index_hash> hashes;
+		theAPI()->get_all_hashes(id, hashes);
+		for (size_t i = 0; i < hashes.get_count(); ++i) {
+			mem_block_container_impl data;
+			theAPI()->get_user_data(id, hashes[i], data);
+			if (!data.get_size()) continue;
+			decode_history(data.get_ptr(), data.get_size(), legacy);
+			archive.add(legacy, hashes[i], data.get_ptr(), data.get_size());
+		}
+	}
+	auto bytes = archive.finish();
+	const auto temp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+	HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot create the backup file.");
+	DWORD written = 0;
+	bool ok = WriteFile(file, bytes.data(), DWORD(bytes.size()), &written, nullptr) &&
+		written == bytes.size() && FlushFileBuffers(file);
+	CloseHandle(file);
+	if (!ok || !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		DeleteFileW(temp.c_str());
+		throw std::runtime_error("Cannot finish saving the backup.");
+	}
+}
+
+static size_t restore_backup(const std::wstring& path) {
+	std::ifstream file(path.c_str(), std::ios::binary | std::ios::ate);
+	if (!file) throw std::runtime_error("Cannot open the backup.");
+	const std::streamoff length = file.tellg();
+	wrapped_backup::require(length >= 16 && length <= wrapped_backup::limit);
+	std::string bytes(size_t(length), 0);
+	file.seekg(0);
+	wrapped_backup::require(bool(file.read(bytes.data(), length)));
+
+	// Validate every payload before the first write. A retry after an I/O
+	// failure is safe because only absent keys and absent years are inserted.
+	wrapped_backup::visit(bytes, [](bool legacy, uint64_t, std::string_view data) {
+		decode_history(data.data(), data.size(), legacy);
+	});
+	size_t added = 0;
+	wrapped_backup::visit(bytes, [&](bool legacy, uint64_t hash, std::string_view data) {
+		auto incoming = decode_history(data.data(), data.size(), legacy);
+		std::lock_guard<std::mutex> lock(history_write);
+		auto local = read_history(hash, legacy);
+		const auto before = local.size();
+		if (!restore_missing(local, incoming)) return;
+		if (legacy) theAPI()->set_user_data(guid_wrapped_index, hash, data.data(), data.size());
+		else write_history(hash, local);
+		added += local.size() - before;
+	});
+	theAPI()->save_index_data(history_id);
+	theAPI()->save_index_data(guid_wrapped_index);
+	return added;
+}
+
+class history_task : public threaded_process_callback {
+	std::wstring path;
+	bool restore;
+	pfc::string8 result;
+public:
+	history_task(const wchar_t* name, bool importing) : path(name), restore(importing) {}
+	void run(threaded_process_status&, abort_callback&) override {
+		try {
+			std::unique_lock<std::mutex> operation(backup_operation, std::try_to_lock);
+			if (!operation) throw std::runtime_error("Another history operation is running.");
+			if (restore) {
+				auto added = restore_backup(path);
+				result << "Restored " << added << " missing records. Reopen Wrapped Stats to refresh.";
+			} else {
+				save_backup(path);
+				result = "Listening history backed up.";
+			}
+		} catch (const std::exception& e) {
+			result << (restore ? "Restore failed. " : "Backup failed. ") << e.what();
+		}
+	}
+	void on_done(ctx_t, bool aborted) override {
+		if (!aborted && !core_api::is_shutting_down()) popup_message::g_show(result, "Wrapped history");
+	}
+};
+
+static void history_menu(HWND wnd) {
+	HMENU menu = CreatePopupMenu();
+	if (!menu) return;
+	AppendMenuW(menu, MF_STRING, 1, L"Back up history...");
+	AppendMenuW(menu, MF_STRING, 2, L"Restore missing history...");
+	RECT rect;
+	GetWindowRect(GetDlgItem(wnd, IDC_HISTORY), &rect);
+	int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, rect.left, rect.bottom, 0, wnd, nullptr);
+	DestroyMenu(menu);
+	if (!choice) return;
+	const bool restore = choice == 2;
+	pfc::string8 path;
+	if (!restore) path = "Wrapped.wrapped";
+	if (!uGetOpenFileName(wnd, "Wrapped history|*.wrapped", 0, "wrapped",
+		restore ? "Restore missing history" : "Back up history", nullptr, path, !restore)) return;
+	if (restore && MessageBoxW(wnd,
+		L"Add missing tracks and years from this backup? Existing records will be kept.",
+		L"Wrapped history", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+	active.flush();
+	threaded_process::g_run_modeless(new service_impl_t<history_task>(
+		pfc::stringcvt::string_wide_from_utf8(path).get_ptr(), restore),
+		threaded_process::flag_show_delayed, core_api::get_main_window(),
+		restore ? "Restoring Wrapped history" : "Backing up Wrapped history");
+	EndDialog(wnd, IDOK);
+}
+
 // ============================================================================
 // DIALOG IMPLEMENTATION
 // ============================================================================
@@ -516,7 +658,7 @@ static void show_rankings(HWND wnd, const wrapped_report_data_t& data) {
 				SetWindowPos(control, nullptr, 0, 0, rect.right - rect.left,
 					rect.bottom - rect.top + delta, flags | SWP_NOMOVE);
 			}
-			for (int id : {IDC_VIEW_WEB, IDC_COPY_CLIPBOARD, IDOK}) {
+			for (int id : {IDC_VIEW_WEB, IDC_COPY_CLIPBOARD, IDC_HISTORY, IDOK}) {
 				HWND button = GetDlgItem(wnd, id);
 				GetWindowRect(button, &rect);
 				MapWindowPoints(nullptr, wnd, reinterpret_cast<POINT*>(&rect), 2);
@@ -535,6 +677,7 @@ static INT_PTR CALLBACK WrappedDlgProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 			DlgContext* ctx = (DlgContext*)lp;
 			SetProp(wnd, L"DLG_CONTEXT", (HANDLE)ctx);
 			ctx->hooks.AddDialogWithControls(wnd);
+			EnableWindow(GetDlgItem(wnd, IDC_HISTORY), legacy_ready && history_ready);
 			for (const auto& report : ctx->reports)
 				SendDlgItemMessageW(wnd, IDC_PERIOD, CB_ADDSTRING, 0,
 					(LPARAM)pfc::stringcvt::string_wide_from_utf8(report.period).get_ptr());
@@ -592,6 +735,11 @@ static INT_PTR CALLBACK WrappedDlgProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 			EndDialog(wnd, LOWORD(wp));
 			break;
 			
+		case IDC_HISTORY:
+			try { history_menu(wnd); }
+			catch (const std::exception& e) { popup_message::g_show(e.what(), "Wrapped history"); }
+			return TRUE;
+
 		case IDC_COPY_CLIPBOARD:
 			{
 				DlgContext* ctx = (DlgContext*)GetProp(wnd, L"DLG_CONTEXT");
@@ -635,7 +783,7 @@ static void rank_report(wrapped_report_data_t& report_data, abort_callback& abor
 			artist_stats[rec.artist].second += rec.total_time;
 			
 			pfc::string8 album_key;
-			album_key << rec.artist << " - " << rec.album;
+			album_key << rec.album_credit() << " - " << rec.album;
 			album_stats[album_key].first += rec.play_count;
 			album_stats[album_key].second += rec.total_time;
 		}

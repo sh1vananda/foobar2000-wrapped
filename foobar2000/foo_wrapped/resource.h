@@ -5,3 +5,4 @@
 #define IDC_PERIOD         1004
 #define IDC_CATEGORY       1005
 #define IDC_SUMMARY        1006
+#define IDC_HISTORY        1007

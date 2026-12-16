@@ -162,6 +162,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="stdafx.h" />
+    <ClInclude Include="backup.h" />
     <ClInclude Include="listening.h" />
     <ClInclude Include="resource.h" />
   </ItemGroup>

@@ -29,6 +29,9 @@ struct track_record {
 	String artist;
 	String title;
 	String album;
+	String album_artist;
+
+	const String& album_credit() const { return album_artist.length() ? album_artist : artist; }
 };
 
 template<typename String>
@@ -46,6 +49,25 @@ struct report_history {
 		else {
 			total.play_count += rec.play_count;
 			total.total_time += rec.total_time;
+			if (rec.album_artist.length() && (!total.album_artist.length() || rec.last_played >= total.last_played)) {
+				total.album_artist = rec.album_artist;
+				total.last_played = rec.last_played;
+			}
 		}
 	}
 };
+
+
+// On repeat, an EOF notification can arrive just after the next session starts.
+// A fresh session cannot yet have earned a play under the SDK's 60s / 1/3 rule.
+inline bool late_repeat(double previous, double current, double length) {
+	const double threshold = length > 0 && length < 180 ? length / 3 : 60;
+	return previous + 0.05 >= threshold && current + 0.05 < threshold;
+}
+
+template<typename History>
+bool restore_missing(History& local, const History& backup) {
+	const auto before = local.size();
+	local.insert(backup.begin(), backup.end());
+	return local.size() != before;
+}
