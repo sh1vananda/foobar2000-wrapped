@@ -1,5 +1,10 @@
 #include "stdafx.h"
+#include <commctrl.h>
+#include <string>
 #include <map>
+#include <chrono>
+#include <cmath>
+#include "listening.h"
 #include <algorithm>
 #include <vector>
 #include <fstream>
@@ -16,6 +21,8 @@ namespace {
 static const GUID guid_wrapped_index = { 0x6e2a7f5a, 0x1f7c, 0x4a1b, { 0x8a, 0x3d, 0x2e, 0x5f, 0x60, 0x70, 0x80, 0x90 } };
 static const GUID guid_wrapped_mainmenu = { 0xcd3a4b5c, 0x2e6d, 0x4f8e, { 0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x07, 0x18 } };
 
+static const GUID history_id = {0x88ba9df2,0xd615,0x4eaa,{0x85,0x78,0x96,0x43,0x38,0x12,0x37,0xe1}};
+static bool legacy_ready = false, history_ready = false;
 static const char strWrappedPinTo[] = "%artist% - %title%";
 static const t_filetimestamp retentionPeriod = system_time_periods::week * 52;
 
@@ -23,18 +30,11 @@ static const t_filetimestamp retentionPeriod = system_time_periods::week * 52;
 // DATA STRUCTURES
 // ============================================================================
 
-struct wrapped_record_t {
-	uint32_t play_count = 0;
-	double total_time = 0;
-	t_filetimestamp last_played = 0;
-	pfc::string8 artist;
-	pfc::string8 title;
-	pfc::string8 album;
-};
+using wrapped_record_t = track_record<pfc::string8>;
 
 struct stat_entry_t {
 	pfc::string8 name;
-	uint32_t plays;
+	uint64_t plays;
 	double time;
 };
 
@@ -42,7 +42,8 @@ struct wrapped_report_data_t {
 	std::vector<wrapped_record_t> top_tracks;
 	std::vector<stat_entry_t> top_artists;
 	std::vector<stat_entry_t> top_albums;
-	uint32_t global_plays = 0;
+	pfc::string8 period;
+	uint64_t global_plays = 0;
 	double global_time = 0;
 	pfc::string8 text_report;
 };
@@ -53,8 +54,8 @@ struct wrapped_report_data_t {
 
 class wrapped_index_client_impl : public metadb_index_client {
 public:
-	wrapped_index_client_impl() {
-		static_api_ptr_t<titleformat_compiler>()->compile_force(m_keyObj, strWrappedPinTo);
+	explicit wrapped_index_client_impl(const char* format) {
+		static_api_ptr_t<titleformat_compiler>()->compile_force(m_keyObj, format);
 	}
 	
 	metadb_index_hash transform(const file_info& info, const playable_location& location) override {
@@ -67,9 +68,10 @@ private:
 	titleformat_object::ptr m_keyObj;
 };
 
-static wrapped_index_client_impl* get_client() {
-	static service_impl_single_t<wrapped_index_client_impl> g_client;
-	return &g_client;
+static wrapped_index_client_impl* get_client(bool legacy = false) {
+	static service_impl_single_t<wrapped_index_client_impl> old(strWrappedPinTo);
+	static service_impl_single_t<wrapped_index_client_impl> current("%artist%$char(31)%title%$char(31)%album%");
+	return legacy ? &old : &current;
 }
 
 static metadb_index_manager::ptr theAPI() {
@@ -80,36 +82,53 @@ static metadb_index_manager::ptr theAPI() {
 // STORAGE OPERATIONS
 // ============================================================================
 
-static wrapped_record_t record_get(metadb_index_hash hash) {
-	mem_block_container_impl temp;
-	theAPI()->get_user_data(guid_wrapped_index, hash, temp);
-	
-	if (temp.get_size() > 0) {
-		try {
-			stream_reader_formatter_simple<false> reader(temp.get_ptr(), temp.get_size());
-			wrapped_record_t ret;
-			reader >> ret.play_count;
-			reader >> ret.total_time;
-			reader >> ret.last_played;
-			reader >> ret.artist;
-			reader >> ret.title;
-			if (reader.get_remaining() > 0) reader >> ret.album;
-			return ret;
-		} catch (std::exception const&) {}
-	}
-	
-	return wrapped_record_t();
+static uint32_t local_year() {
+	SYSTEMTIME now;
+	GetLocalTime(&now);
+	return now.wYear;
 }
 
-static void record_set(metadb_index_hash hash, const wrapped_record_t& rec) {
+using history_t = std::map<uint32_t, wrapped_record_t>;
+
+// Year zero is reserved for undated v1 totals. The old index stays read-only.
+static history_t read_history(metadb_index_hash hash, bool legacy) {
+	mem_block_container_impl temp;
+	theAPI()->get_user_data(legacy ? guid_wrapped_index : history_id, hash, temp);
+	history_t result;
+	if (!temp.get_size()) return result;
+	stream_reader_formatter_simple<false> reader(temp.get_ptr(), temp.get_size());
+	uint32_t version = 1, count = 1;
+	if (!legacy) {
+		reader >> version >> count;
+		if (version != 1 || !count || count > 9999) throw exception_io_data();
+	}
+	for (uint32_t i = 0; i < count; ++i) {
+		uint32_t year = 0;
+		if (!legacy) {
+			reader >> year;
+			if (!year || year > 9999 || result.count(year)) throw exception_io_data();
+		}
+		auto& rec = result[year];
+		reader >> rec.play_count >> rec.total_time >> rec.last_played >> rec.artist >> rec.title;
+		if (!legacy || reader.get_remaining()) reader >> rec.album;
+		if (!std::isfinite(rec.total_time) || rec.total_time < 0) {
+			if (!legacy) throw exception_io_data();
+			rec.total_time = 0;
+		}
+		if (rec.album.is_empty()) rec.album = "Unknown Album";
+	}
+	if (reader.get_remaining()) throw exception_io_data();
+	return result;
+}
+
+static void write_history(metadb_index_hash hash, const history_t& history) {
 	stream_writer_formatter_simple<false> writer;
-	writer << rec.play_count;
-	writer << rec.total_time;
-	writer << rec.last_played;
-	writer << rec.artist;
-	writer << rec.title;
-	writer << rec.album;
-	theAPI()->set_user_data(guid_wrapped_index, hash, writer.m_buffer.get_ptr(), writer.m_buffer.get_size());
+	writer << uint32_t(1) << uint32_t(history.size());
+	for (const auto& [year, rec] : history) {
+		writer << year << rec.play_count << rec.total_time << rec.last_played
+			<< rec.artist << rec.title << rec.album;
+	}
+	theAPI()->set_user_data(history_id, hash, writer.m_buffer.get_ptr(), writer.m_buffer.get_size());
 }
 
 // ============================================================================
@@ -121,7 +140,14 @@ public:
 	void on_init_stage(t_uint32 stage) override {
 		if (stage == init_stages::before_config_read) {
 			try {
-				theAPI()->add(get_client(), guid_wrapped_index, retentionPeriod);
+				theAPI()->add(get_client(true), guid_wrapped_index, retentionPeriod);
+				legacy_ready = true;
+			} catch (std::exception const& e) {
+				FB2K_console_formatter() << "[Wrapped] Legacy index unavailable: " << e;
+			}
+			try {
+				theAPI()->add(get_client(), history_id, retentionPeriod);
+				history_ready = true;
 			} catch (std::exception const& e) {
 				FB2K_console_formatter() << "[Wrapped] Init failure: " << e;
 			}
@@ -134,33 +160,95 @@ static service_factory_single_t<wrapped_init> g_wrapped_init;
 // PLAYBACK STATISTICS COLLECTION
 // ============================================================================
 
+static double clock_seconds() {
+	using namespace std::chrono;
+	return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+// Both playback services run on the main thread. Pin a session to its start year
+// and first saved identity, even if metadata changes during playback.
+struct session {
+	metadb_handle_ptr item;
+	listening_timer timer;
+	uint32_t year = 0;
+	metadb_index_hash hash = 0;
+	bool qualified = false, counted = false;
+
+	void flush(bool periodic = false) noexcept {
+		if (!history_ready || !qualified) return;
+		double delta = timer.pending(clock_seconds());
+		if (counted && (delta <= 0 || (periodic && delta < 30))) return;
+		try {
+			if (!counted && !get_client()->hashHandle(item, hash)) return;
+			auto history = read_history(hash, false);
+			auto& rec = history[year];
+			if (!counted) {
+				auto field = [&](const char* format, pfc::string8& value) {
+					titleformat_object::ptr fmt;
+					titleformat_compiler::get()->compile_force(fmt, format);
+					item->format_title(nullptr, value, fmt, nullptr);
+				};
+				field("$if2(%artist%,Unknown Artist)", rec.artist);
+				field("$if2(%title%,Unknown Title)", rec.title);
+				field("$if2(%album%,Unknown Album)", rec.album);
+				++rec.play_count;
+				rec.last_played = filetimestamp_from_system_timer();
+			}
+			rec.total_time += delta;
+			write_history(hash, history);
+			counted = true;
+			timer.saved += delta;
+		} catch (std::exception const& e) {
+			FB2K_console_formatter() << "[Wrapped] Save failed: " << e;
+		}
+	}
+};
+
+static session active, previous;
+class playback_events : public play_callback_static {
+	void finish() {
+		if (active.item.is_empty()) return;
+		active.timer.pause(clock_seconds(), true);
+		active.flush();
+		previous = active;
+		active = session{};
+	}
+public:
+	unsigned get_flags() override {
+		return flag_on_playback_new_track | flag_on_playback_stop | flag_on_playback_pause | flag_on_playback_time;
+	}
+	void on_playback_new_track(metadb_handle_ptr track) override {
+		finish();
+		active.item = track;
+		active.year = local_year();
+		active.timer.pause(clock_seconds(), playback_control::get()->is_paused());
+	}
+	void on_playback_stop(play_control::t_stop_reason reason) override {
+		finish();
+		if (reason == play_control::stop_reason_shutting_down) previous = session{};
+	}
+	void on_playback_pause(bool paused) override {
+		active.timer.pause(clock_seconds(), paused);
+		if (paused) active.flush();
+	}
+	void on_playback_time(double) override { active.flush(true); }
+	void on_playback_starting(play_control::t_track_command, bool) override {}
+	void on_playback_seek(double) override {}
+	void on_playback_edited(metadb_handle_ptr) override {}
+	void on_playback_dynamic_info(const file_info&) override {}
+	void on_playback_dynamic_info_track(const file_info&) override {}
+	void on_volume_change(float) override {}
+};
+static play_callback_static_factory_t<playback_events> playback_factory;
+
 class wrapped_stats_collector : public playback_statistics_collector {
 public:
-	void on_item_played(metadb_handle_ptr p_item) override {
-		metadb_index_hash hash;
-		if (!get_client()->hashHandle(p_item, hash)) return;
-		
-		wrapped_record_t rec = record_get(hash);
-		rec.play_count++;
-		rec.total_time += p_item->get_length();
-		rec.last_played = filetimestamp_from_system_timer();
-		
-		auto compiler = static_api_ptr_t<titleformat_compiler>();
-		service_ptr_t<titleformat_object> fmtArtist, fmtTitle, fmtAlbum;
-		compiler->compile_force(fmtArtist, "%artist%");
-		compiler->compile_force(fmtTitle, "%title%");
-		compiler->compile_force(fmtAlbum, "%album%");
-
-		p_item->format_title(nullptr, rec.artist, fmtArtist, nullptr);
-		p_item->format_title(nullptr, rec.title, fmtTitle, nullptr);
-		p_item->format_title(nullptr, rec.album, fmtAlbum, nullptr);
-		
-		if (rec.artist.is_empty()) rec.artist = "Unknown Artist";
-		if (rec.title.is_empty()) rec.title = "Unknown Title";
-		if (rec.album.is_empty()) rec.album = "Unknown Album";
-
-		record_set(hash, rec);
-		theAPI()->dispatch_refresh(guid_wrapped_index, hash);
+	void on_item_played(metadb_handle_ptr item) override {
+		// Short tracks may qualify at EOF after the stop notification.
+		auto& play = active.item == item ? active : previous;
+		if (play.item != item || play.qualified) return;
+		play.qualified = true;
+		play.flush();
 	}
 };
 static service_factory_single_t<wrapped_stats_collector> g_wrapped_stats_collector;
@@ -266,11 +354,11 @@ static void generate_web_wrapped(const wrapped_report_data_t& data) {
 	html << "</style>\n</head>\n<body>\n";
 	
 	html << "<div class='container'>\n";
-	html << "<header class='header'>\n<h1>foobar2000<br>wrapped</h1>\n<p class='year'>2026 playback stats</p>\n</header>\n";
+	html << "<header class='header'>\n<h1>foobar2000<br>wrapped</h1>\n<p class='year'>" << data.period << " playback stats</p>\n</header>\n";
 
 	html << "<section class='section'>\n<div class='stats-grid'>\n";
 	html << "<div class='stat-box'><div class='stat-number'>" << data.global_plays << "</div><div class='stat-label'>Plays</div></div>\n";
-	html << "<div class='stat-box'><div class='stat-number'>" << format_duration(data.global_time) << "</div><div class='stat-label'>Hours</div></div>\n";
+	html << "<div class='stat-box'><div class='stat-number'>" << format_duration(data.global_time) << "</div><div class='stat-label'>Listening time</div></div>\n";
 	html << "<div class='stat-box'><div class='stat-number'>" << data.top_artists.size() << "</div><div class='stat-label'>Artists</div></div>\n";
 	html << "</div>\n</section>\n";
 
@@ -354,10 +442,69 @@ static void generate_web_wrapped(const wrapped_report_data_t& data) {
 // ============================================================================
 
 struct DlgContext {
+	std::vector<wrapped_report_data_t> reports;
 	wrapped_report_data_t* data;
 	fb2k::CCoreDarkModeHooks hooks;
-	HFONT hFont;
 };
+
+static void show_rankings(HWND wnd, const wrapped_report_data_t& data) {
+	pfc::string_formatter summary;
+	if (!data.global_plays) summary << "No plays for this period";
+	else summary << data.global_plays << (data.global_plays == 1 ? " play" : " plays")
+		<< "    \xC2\xB7    " << format_duration(data.global_time) << " listened";
+	SetDlgItemTextW(wnd, IDC_SUMMARY, pfc::stringcvt::string_wide_from_utf8(summary));
+
+	const auto category = SendDlgItemMessageW(wnd, IDC_CATEGORY, CB_GETCURSEL, 0, 0);
+	HWND list = GetDlgItem(wnd, IDC_RANKINGS);
+	SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+	ListView_DeleteAllItems(list);
+	while (ListView_DeleteColumn(list, 0)) {}
+
+	RECT bounds{};
+	GetClientRect(list, &bounds);
+	RECT sizes{20, 0, 38, 0};
+	MapDialogRect(wnd, &sizes);
+	const int available = bounds.right - sizes.left - sizes.right - 2;
+	auto column = [&](int index, const wchar_t* title, int width, int align = LVCFMT_LEFT) {
+		LVCOLUMNW col{};
+		col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
+		col.pszText = const_cast<wchar_t*>(title);
+		col.cx = width;
+		col.fmt = align;
+		SendMessageW(list, LVM_INSERTCOLUMNW, index, (LPARAM)&col);
+	};
+	column(0, L"#", sizes.left);
+	const bool tracks = category == 2;
+	const int artistWidth = tracks ? available * 2 / 5 : 0;
+	column(1, tracks ? L"Track" : category == 1 ? L"Artist / Album" : L"Artist", available - artistWidth);
+	if (tracks) column(2, L"Artist", artistWidth);
+	column(tracks ? 3 : 2, L"Plays", sizes.right, LVCFMT_RIGHT);
+
+	const auto& entries = category == 1 ? data.top_albums : data.top_artists;
+	const size_t count = tracks ? data.top_tracks.size() : entries.size();
+	for (size_t i = 0; i < count && i < 10; ++i) {
+		auto cell = [&](int index, const wchar_t* text) {
+			LVITEMW item{};
+			item.mask = LVIF_TEXT;
+			item.iItem = static_cast<int>(i);
+			item.iSubItem = index;
+			item.pszText = const_cast<wchar_t*>(text);
+			SendMessageW(list, index ? LVM_SETITEMW : LVM_INSERTITEMW, 0, (LPARAM)&item);
+		};
+		cell(0, std::to_wstring(i + 1).c_str());
+		if (tracks) {
+			const auto& track = data.top_tracks[i];
+			cell(1, pfc::stringcvt::string_wide_from_utf8(track.title));
+			cell(2, pfc::stringcvt::string_wide_from_utf8(track.artist));
+			cell(3, std::to_wstring(track.play_count).c_str());
+		} else {
+			cell(1, pfc::stringcvt::string_wide_from_utf8(entries[i].name));
+			cell(2, std::to_wstring(entries[i].plays).c_str());
+		}
+	}
+	SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+	RedrawWindow(list, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
+}
 
 static INT_PTR CALLBACK WrappedDlgProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
 	switch (msg) {
@@ -366,32 +513,33 @@ static INT_PTR CALLBACK WrappedDlgProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 			DlgContext* ctx = (DlgContext*)lp;
 			SetProp(wnd, L"DLG_CONTEXT", (HANDLE)ctx);
 			ctx->hooks.AddDialogWithControls(wnd);
+			for (const auto& report : ctx->reports)
+				SendDlgItemMessageW(wnd, IDC_PERIOD, CB_ADDSTRING, 0,
+					(LPARAM)pfc::stringcvt::string_wide_from_utf8(report.period).get_ptr());
+			SendDlgItemMessageW(wnd, IDC_PERIOD, CB_SETCURSEL, 0, 0);
 			
-			// Create monospace font for proper column alignment
-			ctx->hFont = CreateFont(
-				-18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-				DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-				CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas"
-			);
-			
-			HWND hEdit = GetDlgItem(wnd, IDC_REPORT_EDIT);
-			
-			// Remove border
-			LONG style = GetWindowLong(hEdit, GWL_STYLE);
-			SetWindowLong(hEdit, GWL_STYLE, style & ~WS_BORDER);
-			LONG exStyle = GetWindowLong(hEdit, GWL_EXSTYLE);
-			SetWindowLong(hEdit, GWL_EXSTYLE, exStyle & ~WS_EX_CLIENTEDGE);
-			SetWindowPos(hEdit, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
-			
-			// Set monospace font
-			SendMessage(hEdit, WM_SETFONT, (WPARAM)ctx->hFont, TRUE);
-			
-			SetDlgItemTextW(wnd, IDC_REPORT_EDIT, pfc::stringcvt::string_wide_from_utf8(ctx->data->text_report).get_ptr());
+			for (auto label : {L"Top 10 artists", L"Top 10 albums", L"Top 10 tracks"})
+				SendDlgItemMessageW(wnd, IDC_CATEGORY, CB_ADDSTRING, 0, (LPARAM)label);
+			SendDlgItemMessageW(wnd, IDC_CATEGORY, CB_SETCURSEL, 0, 0);
+			const DWORD styles = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP;
+			ListView_SetExtendedListViewStyleEx(GetDlgItem(wnd, IDC_RANKINGS), styles, styles);
+			show_rankings(wnd, *ctx->data);
 		}
 		return TRUE;
 		
 	case WM_COMMAND:
 		switch (LOWORD(wp)) {
+		case IDC_CATEGORY:
+		case IDC_PERIOD:
+			if (HIWORD(wp) == CBN_SELCHANGE) {
+				auto ctx = (DlgContext*)GetProp(wnd, L"DLG_CONTEXT");
+				size_t index = SendDlgItemMessageW(wnd, IDC_PERIOD, CB_GETCURSEL, 0, 0);
+				if (ctx && index < ctx->reports.size()) {
+					ctx->data = &ctx->reports[index];
+					show_rankings(wnd, *ctx->data);
+				}
+			}
+			return TRUE;
 		case IDOK:
 		case IDCANCEL:
 			EndDialog(wnd, LOWORD(wp));
@@ -415,10 +563,6 @@ static INT_PTR CALLBACK WrappedDlgProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 		
 	case WM_DESTROY:
 		{
-			DlgContext* ctx = (DlgContext*)GetProp(wnd, L"DLG_CONTEXT");
-			if (ctx && ctx->hFont) {
-				DeleteObject(ctx->hFont);
-			}
 			RemoveProp(wnd, L"DLG_CONTEXT");
 		}
 		break;
@@ -431,18 +575,12 @@ static INT_PTR CALLBACK WrappedDlgProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 // REPORT GENERATION
 // ============================================================================
 
-static wrapped_report_data_t generate_report_data() {
-	pfc::list_t<metadb_index_hash> hashes;
-	theAPI()->get_all_hashes(guid_wrapped_index, hashes);
-	
-	wrapped_report_data_t report_data;
-	std::map<pfc::string8, std::pair<uint32_t, double>> artist_stats;
-	std::map<pfc::string8, std::pair<uint32_t, double>> album_stats;
-	
-	for (size_t i = 0; i < hashes.get_count(); ++i) {
-		wrapped_record_t rec = record_get(hashes[i]);
+static void rank_report(wrapped_report_data_t& report_data, abort_callback& abort) {
+	using totals = std::map<pfc::string8, std::pair<uint64_t, double>>;
+	totals artist_stats, album_stats;
+	for (const auto& rec : report_data.top_tracks) {
+		abort.check();
 		if (rec.play_count > 0) {
-			report_data.top_tracks.push_back(rec);
 			report_data.global_time += rec.total_time;
 			report_data.global_plays += rec.play_count;
 			
@@ -456,7 +594,7 @@ static wrapped_report_data_t generate_report_data() {
 		}
 	}
 
-	auto sort_stats = [](const std::map<pfc::string8, std::pair<uint32_t, double>>& src) {
+	auto sort_stats = [](const totals& src) {
 		std::vector<stat_entry_t> v;
 		for (auto const& [name, stats] : src) {
 			v.push_back({ name, stats.first, stats.second });
@@ -477,134 +615,34 @@ static wrapped_report_data_t generate_report_data() {
 	report_data.top_artists = sort_stats(artist_stats);
 	report_data.top_albums = sort_stats(album_stats);
 
-	return report_data;
+	if (report_data.top_tracks.size() > 10) report_data.top_tracks.resize(10);
 }
 
 static pfc::string8 format_text_report(const wrapped_report_data_t& data) {
 	pfc::string_formatter report;
 	
+	report << data.period << "\r\n";
 	report << "Total plays: " << data.global_plays << "\r\n";
 	report << "Listening time: " << format_duration(data.global_time) << "\r\n";
 	report << "\r\n";
 	
-	// Top 10 Artists
-	report << "Top 10 Artists\r\n";
-	for (size_t i = 0; i < (std::min)(data.top_artists.size(), (size_t)10); ++i) {
-		pfc::string8 name = data.top_artists[i].name;
-		if (name.is_empty()) name = "Unknown Artist";
-		
-		// Convert to wide string to get actual character count
-		pfc::stringcvt::string_wide_from_utf8 wname(name);
-		size_t char_count = wcslen(wname);
-		
-		// Truncate if too long (by character count, not bytes)
-		if (char_count > 25) {
-			// Re-encode at proper length
-			pfc::string8 temp;
-			for (size_t c = 0; c < 22; c++) {
-				wchar_t buf[2] = {wname[c], 0};
-				temp << pfc::stringcvt::string_utf8_from_wide(buf);
-			}
-			temp += "...";
-			name = temp;
-			char_count = 25;
-		}
-		
-		pfc::string_formatter line;
-		line << (i + 1);
-		if (i < 9) line << " ";
-		line << ".  " << name;
-		
-		// Calculate current character width
-		pfc::stringcvt::string_wide_from_utf8 wline(line);
-		size_t current_chars = wcslen(wline);
-		
-		// Pad to column width
-		while (current_chars < 48) {
-			line << " ";
-			current_chars++;
-		}
-		line << data.top_artists[i].plays;
-		
-		report << line << "\r\n";
-	}
-	report << "\r\n";
-
-	// Top 10 Albums
-	report << "Top 10 Albums\r\n";
-	for (size_t i = 0; i < (std::min)(data.top_albums.size(), (size_t)10); ++i) {
-		pfc::string8 name = data.top_albums[i].name;
-		if (name.is_empty()) name = "Unknown Album";
-		
-		pfc::stringcvt::string_wide_from_utf8 wname(name);
-		size_t char_count = wcslen(wname);
-		
-		if (char_count > 25) {
-			pfc::string8 temp;
-			for (size_t c = 0; c < 22; c++) {
-				wchar_t buf[2] = {wname[c], 0};
-				temp << pfc::stringcvt::string_utf8_from_wide(buf);
-			}
-			temp += "...";
-			name = temp;
-			char_count = 25;
-		}
-		
-		pfc::string_formatter line;
-		line << (i + 1);
-		if (i < 9) line << " ";
-		line << ".  " << name;
-		
-		pfc::stringcvt::string_wide_from_utf8 wline(line);
-		size_t current_chars = wcslen(wline);
-		
-		while (current_chars < 48) {
-			line << " ";
-			current_chars++;
-		}
-		line << data.top_albums[i].plays;
-		
-		report << line << "\r\n";
-	}
-	report << "\r\n";
-
-	// Top 10 Tracks
+	auto row = [&](size_t i, const char* name, uint64_t plays) {
+		report << (i + 1) << ".  " << name << "  (" << plays << ")\r\n";
+	};
+	auto section = [&](const char* label, const std::vector<stat_entry_t>& entries) {
+		report << label << "\r\n";
+		for (size_t i = 0; i < entries.size() && i < 10; ++i)
+			row(i, entries[i].name, entries[i].plays);
+		report << "\r\n";
+	};
+	section("Top 10 Artists", data.top_artists);
+	section("Top 10 Albums", data.top_albums);
 	report << "Top 10 Tracks\r\n";
-	for (size_t i = 0; i < (std::min)(data.top_tracks.size(), (size_t)10); ++i) {
-		auto const& rec = data.top_tracks[i];
-		
-		pfc::string8 title = rec.title;
-		if (title.is_empty()) title = "Unknown Track";
-		
-		pfc::stringcvt::string_wide_from_utf8 wtitle(title);
-		size_t char_count = wcslen(wtitle);
-		
-		if (char_count > 25) {
-			pfc::string8 temp;
-			for (size_t c = 0; c < 22; c++) {
-				wchar_t buf[2] = {wtitle[c], 0};
-				temp << pfc::stringcvt::string_utf8_from_wide(buf);
-			}
-			temp += "...";
-			title = temp;
-			char_count = 25;
-		}
-		
-		pfc::string_formatter line;
-		line << (i + 1);
-		if (i < 9) line << " ";
-		line << ".  " << title;
-		
-		pfc::stringcvt::string_wide_from_utf8 wline(line);
-		size_t current_chars = wcslen(wline);
-		
-		while (current_chars < 48) {
-			line << " ";
-			current_chars++;
-		}
-		line << rec.play_count;
-		
-		report << line << "\r\n";
+	for (size_t i = 0; i < data.top_tracks.size(); ++i) {
+		const auto& rec = data.top_tracks[i];
+		pfc::string_formatter name;
+		name << rec.title << " - " << rec.artist << " [" << rec.album << "]";
+		row(i, name, rec.play_count);
 	}
 
 	if (data.top_tracks.size() == 0) {
@@ -617,6 +655,53 @@ static pfc::string8 format_text_report(const wrapped_report_data_t& data) {
 // ============================================================================
 // MAIN MENU COMMAND
 // ============================================================================
+
+class report_task : public threaded_process_callback {
+	DlgContext ctx;
+	pfc::string8 error;
+	bool incomplete = !legacy_ready || !history_ready;
+public:
+	void run(threaded_process_status&, abort_callback& abort) override {
+		try {
+			report_history<pfc::string8> totals;
+			totals.years[local_year()];
+			for (bool legacy : {true, false}) {
+				if (!(legacy ? legacy_ready : history_ready)) continue;
+				pfc::list_t<metadb_index_hash> hashes;
+				theAPI()->get_all_hashes(legacy ? guid_wrapped_index : history_id, hashes);
+				for (size_t i = 0; i < hashes.get_count(); ++i) {
+					abort.check();
+					history_t history;
+					try { history = read_history(hashes[i], legacy); }
+					catch (const exception_io&) { incomplete = true; continue; }
+					for (const auto& [year, rec] : history) totals.add(year, rec);
+				}
+			}
+			auto& all = ctx.reports.emplace_back();
+			all.period = "All time";
+			for (const auto& entry : totals.combined) all.top_tracks.push_back(entry.second);
+			for (auto& [year, tracks] : totals.years) {
+				auto& report = ctx.reports.emplace_back();
+				report.period << year;
+				report.top_tracks = std::move(tracks);
+			}
+			for (auto& report : ctx.reports) {
+				rank_report(report, abort);
+				report.text_report = format_text_report(report);
+			}
+		} catch (const exception_aborted&) { throw; }
+		catch (const std::exception& e) { error = e.what(); }
+	}
+	void on_done(ctx_t, bool aborted) override {
+		if (aborted || core_api::is_shutting_down()) return;
+		if (ctx.reports.empty() && error.is_empty()) error = "Report generation failed.";
+		if (!error.is_empty()) { popup_message::g_show(error, "Wrapped"); return; }
+		if (incomplete) popup_message::g_show("Some history could not be loaded. Totals may be incomplete.", "Wrapped");
+		ctx.data = &ctx.reports.front();
+		DialogBoxParam(core_api::get_my_instance(), MAKEINTRESOURCE(IDD_WRAPPED_REPORT),
+			core_api::get_main_window(), WrappedDlgProc, (LPARAM)&ctx);
+	}
+};
 
 class wrapped_mainmenu : public mainmenu_commands {
 public:
@@ -642,13 +727,11 @@ public:
 	}
 	
 	void execute(t_uint32 index, service_ptr_t<service_base> callback) override {
-		wrapped_report_data_t report_data = generate_report_data();
-		report_data.text_report = format_text_report(report_data);
-		
-		DlgContext ctx;
-		ctx.data = &report_data;
-		DialogBoxParam(core_api::get_my_instance(), MAKEINTRESOURCE(IDD_WRAPPED_REPORT), 
-			core_api::get_main_window(), WrappedDlgProc, (LPARAM)&ctx);
+		active.flush();
+		if (!threaded_process::g_run_modeless(new service_impl_t<report_task>(),
+			threaded_process::flag_show_abort | threaded_process::flag_show_delayed,
+			core_api::get_main_window(), "Preparing Wrapped"))
+			popup_message::g_show("Could not start report generation.", "Wrapped");
 	}
 };
 
